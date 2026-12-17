@@ -1,4 +1,4 @@
-"""Offers and promotions management service (Module E)."""
+"""Offers and promotions management service with backend ownership enforcement."""
 
 from __future__ import annotations
 
@@ -6,17 +6,18 @@ import sqlite3
 from datetime import date
 from typing import Any
 
-from db.connection import get_db
+from db.connection import DBConnection, get_db
+from services.businesses import require_business_owner
 
 
-def _resolve_conn(conn: sqlite3.Connection | None) -> sqlite3.Connection:
+def _resolve_conn(conn: DBConnection | sqlite3.Connection | None) -> Any:
     return conn if conn is not None else get_db()
 
 
 def _to_iso_date(val: str | date) -> str:
     if isinstance(val, date):
         return val.isoformat()
-    return date.fromisoformat(str(val).strip()).isoformat()
+    return date.fromisoformat(str(val).strip()[:10]).isoformat()
 
 
 def _validate_offer_fields(
@@ -46,17 +47,31 @@ def _validate_offer_fields(
 def list_offers(
     business_id: int | None = None,
     active_only: bool = False,
-    conn: sqlite3.Connection | None = None,
+    owner_id: int | None = None,
+    include_seed: bool = False,
+    seed_only: bool = False,
+    conn: DBConnection | sqlite3.Connection | None = None,
 ) -> list[dict[str, Any]]:
-    """List offers with computed active status."""
+    """List offers with computed active status and optional scope/ownership filtering."""
     db = _resolve_conn(conn)
-    today_iso = date.today().isoformat()
+    if owner_id is not None and business_id is not None:
+        require_business_owner(business_id, owner_id, conn=db)
 
+    today_iso = date.today().isoformat()
     clauses: list[str] = []
     params: list[Any] = []
+
     if business_id is not None:
         clauses.append("o.business_id = ?")
         params.append(int(business_id))
+    elif owner_id is not None:
+        clauses.append("b.owner_id = ? AND b.is_seed_data = 0")
+        params.append(int(owner_id))
+    elif seed_only:
+        clauses.append("b.is_seed_data = 1")
+    elif not include_seed:
+        clauses.append("b.is_seed_data = 0 AND b.status = 'approved'")
+
     if active_only:
         clauses.append("o.valid_from <= ? AND o.valid_to >= ?")
         params.extend([today_iso, today_iso])
@@ -77,16 +92,22 @@ def list_offers(
     result = []
     for r in rows:
         item = dict(r)
-        item["is_active"] = bool(item["valid_from"] <= today_iso <= item["valid_to"])
+        vf = str(item["valid_from"])[:10]
+        vt = str(item["valid_to"])[:10]
+        item["valid_from"] = vf
+        item["valid_to"] = vt
+        item["is_active"] = bool(vf <= today_iso <= vt)
         result.append(item)
     return result
 
 
 def list_featured_offers(
-    limit: int = 6, conn: sqlite3.Connection | None = None
+    limit: int = 6,
+    seed_only: bool = False,
+    conn: DBConnection | sqlite3.Connection | None = None,
 ) -> list[dict[str, Any]]:
-    """Return active offers for landing page spotlight."""
-    return list_offers(active_only=True, conn=conn)[:limit]
+    """Return active offers for real community businesses (or sample showcase when seed_only=True)."""
+    return list_offers(active_only=True, seed_only=seed_only, conn=conn)[:limit]
 
 
 def create_offer(
@@ -98,10 +119,22 @@ def create_offer(
     valid_to: str | date,
     product_id: int | None = None,
     description: str = "",
-    conn: sqlite3.Connection | None = None,
+    owner_id: int | None = None,
+    conn: DBConnection | sqlite3.Connection | None = None,
 ) -> int:
-    """Create a validated promotional offer."""
+    """Create a validated promotional offer, verifying business ownership if owner_id is set."""
     db = _resolve_conn(conn)
+    if owner_id is not None:
+        require_business_owner(business_id, owner_id, conn=db)
+
+    if product_id is not None:
+        prod_row = db.execute(
+            "SELECT business_id FROM products WHERE product_id = ?",
+            (int(product_id),),
+        ).fetchone()
+        if prod_row is None or int(prod_row["business_id"]) != int(business_id):
+            raise ValueError("Selected product does not belong to this business.")
+
     clean_title, d_type, d_val, start_iso, end_iso = _validate_offer_fields(
         title, discount_type, discount_value, valid_from, valid_to
     )
@@ -129,10 +162,11 @@ def create_offer(
 
 def update_offer(
     offer_id: int,
-    conn: sqlite3.Connection | None = None,
+    owner_id: int | None = None,
+    conn: DBConnection | sqlite3.Connection | None = None,
     **fields: Any,
 ) -> bool:
-    """Update an existing offer."""
+    """Update an existing offer after verifying ownership."""
     db = _resolve_conn(conn)
     existing = db.execute(
         "SELECT * FROM offers WHERE offer_id = ?", (int(offer_id),)
@@ -141,6 +175,9 @@ def update_offer(
         return False
 
     ex = dict(existing)
+    if owner_id is not None:
+        require_business_owner(int(ex["business_id"]), owner_id, conn=db)
+
     clean_title, d_type, d_val, start_iso, end_iso = _validate_offer_fields(
         str(fields.get("title", ex["title"])),
         str(fields.get("discount_type", ex["discount_type"])),
@@ -173,9 +210,22 @@ def update_offer(
     return True
 
 
-def delete_offer(offer_id: int, conn: sqlite3.Connection | None = None) -> bool:
-    """Delete an offer by ID."""
+def delete_offer(
+    offer_id: int,
+    owner_id: int | None = None,
+    conn: DBConnection | sqlite3.Connection | None = None,
+) -> bool:
+    """Delete an offer by ID after verifying ownership."""
     db = _resolve_conn(conn)
+    existing = db.execute(
+        "SELECT business_id FROM offers WHERE offer_id = ?", (int(offer_id),)
+    ).fetchone()
+    if existing is None:
+        return False
+
+    if owner_id is not None:
+        require_business_owner(int(existing["business_id"]), owner_id, conn=db)
+
     cur = db.execute("DELETE FROM offers WHERE offer_id = ?", (int(offer_id),))
     db.commit()
     return cur.rowcount > 0

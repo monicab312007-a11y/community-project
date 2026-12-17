@@ -6,24 +6,36 @@ import json
 import sqlite3
 from typing import Any
 
-from db.connection import get_db
+from db.connection import DBConnection, get_db
 
 
-def _resolve_conn(conn: sqlite3.Connection | None) -> sqlite3.Connection:
+def _resolve_conn(conn: DBConnection | sqlite3.Connection | None) -> Any:
     return conn if conn is not None else get_db()
+
+
+def _infer_source(db: Any, business_id: int, explicit_source: str | None) -> str:
+    if explicit_source:
+        return explicit_source
+    row = db.execute(
+        "SELECT is_seed_data FROM businesses WHERE business_id = ?",
+        (int(business_id),),
+    ).fetchone()
+    if row is not None and int(row["is_seed_data"]) == 1:
+        return "sample_preview"
+    return "live"
 
 
 def record_view(
     business_id: int,
     product_id: int | None = None,
-    source: str = "live",
+    source: str | None = None,
     metadata: dict[str, Any] | None = None,
-    conn: sqlite3.Connection | None = None,
+    conn: DBConnection | sqlite3.Connection | None = None,
 ) -> int:
     """Record a shop_view or product_view event in analytics_events."""
     db = _resolve_conn(conn)
     event_type = "product_view" if product_id is not None else "shop_view"
-    payload = {"source": source}
+    payload = {"source": _infer_source(db, business_id, source)}
     if metadata:
         payload.update(metadata)
 
@@ -33,7 +45,12 @@ def record_view(
             event_type, business_id, product_id, offer_id, metadata
         ) VALUES (?, ?, ?, NULL, ?)
         """,
-        (event_type, int(business_id), int(product_id) if product_id is not None else None, json.dumps(payload)),
+        (
+            event_type,
+            int(business_id),
+            int(product_id) if product_id is not None else None,
+            json.dumps(payload),
+        ),
     )
     db.commit()
     return int(cur.lastrowid)
@@ -42,20 +59,26 @@ def record_view(
 def record_offer_interaction(
     offer_id: int,
     interaction_type: str = "offer_click",
-    source: str = "live",
+    source: str | None = None,
     metadata: dict[str, Any] | None = None,
-    conn: sqlite3.Connection | None = None,
+    conn: DBConnection | sqlite3.Connection | None = None,
 ) -> int:
     """Record an offer_interaction event linked to the offer's business and optional product."""
     db = _resolve_conn(conn)
     row = db.execute(
-        "SELECT business_id, product_id FROM offers WHERE offer_id = ?",
+        """
+        SELECT o.business_id, o.product_id, b.is_seed_data
+        FROM offers o
+        JOIN businesses b ON b.business_id = o.business_id
+        WHERE o.offer_id = ?
+        """,
         (int(offer_id),),
     ).fetchone()
     if row is None:
         raise ValueError(f"Offer {offer_id} does not exist.")
 
-    payload = {"source": source, "interaction_type": interaction_type}
+    eff_source = source or ("sample_preview" if int(row["is_seed_data"]) == 1 else "live")
+    payload = {"source": eff_source, "interaction_type": interaction_type}
     if metadata:
         payload.update(metadata)
 
@@ -79,13 +102,13 @@ def record_offer_interaction(
 def record_enquiry_event(
     business_id: int,
     product_id: int | None = None,
-    source: str = "live",
+    source: str | None = None,
     metadata: dict[str, Any] | None = None,
-    conn: sqlite3.Connection | None = None,
+    conn: DBConnection | sqlite3.Connection | None = None,
 ) -> int:
     """Record an enquiry_submitted event in analytics_events."""
     db = _resolve_conn(conn)
-    payload = {"source": source}
+    payload = {"source": _infer_source(db, business_id, source)}
     if metadata:
         payload.update(metadata)
 
@@ -95,7 +118,11 @@ def record_enquiry_event(
             event_type, business_id, product_id, offer_id, metadata
         ) VALUES ('enquiry_submitted', ?, ?, NULL, ?)
         """,
-        (int(business_id), int(product_id) if product_id is not None else None, json.dumps(payload)),
+        (
+            int(business_id),
+            int(product_id) if product_id is not None else None,
+            json.dumps(payload),
+        ),
     )
     db.commit()
     return int(cur.lastrowid)
@@ -104,7 +131,7 @@ def record_enquiry_event(
 def list_recent_events(
     business_id: int | None = None,
     limit: int = 50,
-    conn: sqlite3.Connection | None = None,
+    conn: DBConnection | sqlite3.Connection | None = None,
 ) -> list[dict[str, Any]]:
     """Return recent analytics events, optionally filtered by business_id."""
     db = _resolve_conn(conn)

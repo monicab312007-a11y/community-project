@@ -1,4 +1,4 @@
-"""Pandas-backed market analytics service (Module G)."""
+"""Pandas-backed market analytics service separating real vs. sample activity."""
 
 from __future__ import annotations
 
@@ -9,65 +9,129 @@ from typing import Any
 
 import pandas as pd
 
-from db.connection import get_db
+from db.connection import DBConnection, get_db
+from services.businesses import require_business_owner
 
 
-def _resolve_conn(conn: sqlite3.Connection | None) -> sqlite3.Connection:
+def _resolve_conn(conn: DBConnection | sqlite3.Connection | None) -> Any:
     return conn if conn is not None else get_db()
 
 
 def _extract_source(metadata_str: str | None) -> str:
     if not metadata_str:
-        return "live"
+        return "Live Session"
     try:
         parsed = json.loads(metadata_str)
         src = str(parsed.get("source", "live"))
-        return "Demo Baseline" if src == "demo_seed" else "Live Session"
+        if src == "demo_seed":
+            return "Sample Baseline"
+        if src == "sample_preview":
+            return "Sample Preview"
+        return "Live Session"
     except (ValueError, TypeError):
         return "Live Session"
+
+
+def _is_sample_event(metadata_str: str | None) -> bool:
+    if not metadata_str:
+        return False
+    try:
+        parsed = json.loads(metadata_str)
+        return str(parsed.get("source", "live")) in ("demo_seed", "sample_preview")
+    except (ValueError, TypeError):
+        return False
+
+
+def _date_bounds(
+    date_from: date | str | None,
+    date_to: date | str | None,
+) -> tuple[str | None, str | None]:
+    start_ts = None
+    end_ts = None
+    if date_from is not None:
+        d_str = date_from.isoformat() if isinstance(date_from, date) else str(date_from)[:10]
+        start_ts = f"{d_str} 00:00:00"
+    if date_to is not None:
+        d_str = date_to.isoformat() if isinstance(date_to, date) else str(date_to)[:10]
+        end_ts = f"{d_str} 23:59:59"
+    return start_ts, end_ts
+
+
+def _business_scope_sql(
+    scope: str,
+    business_id: int | None,
+    owner_id: int | None,
+) -> tuple[list[str], list[Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if owner_id is not None:
+        clauses.append("b.owner_id = ? AND b.is_seed_data = 0")
+        params.append(int(owner_id))
+    elif scope == "real":
+        clauses.append("b.is_seed_data = 0 AND b.status = 'approved'")
+    elif scope == "sample":
+        clauses.append("b.is_seed_data = 1")
+
+    if business_id is not None:
+        clauses.append("b.business_id = ?")
+        params.append(int(business_id))
+    return clauses, params
 
 
 def get_analytics_summary(
     date_from: date | str | None = None,
     date_to: date | str | None = None,
     business_id: int | None = None,
-    conn: sqlite3.Connection | None = None,
+    owner_id: int | None = None,
+    scope: str = "real",
+    conn: DBConnection | sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
-    """Compute dashboard KPIs and DataFrames strictly from recorded SQLite rows."""
+    """Compute dashboard KPIs and DataFrames strictly from recorded database rows."""
     db = _resolve_conn(conn)
-    today_iso = date.today().isoformat()
+    if owner_id is not None and business_id is not None:
+        require_business_owner(business_id, owner_id, conn=db)
 
-    total_shops = int(db.execute("SELECT COUNT(*) FROM businesses").fetchone()[0])
+    today_iso = date.today().isoformat()
+    b_clauses, b_params = _business_scope_sql(scope=scope, business_id=business_id, owner_id=owner_id)
+    b_where = f"WHERE {' AND '.join(b_clauses)}" if b_clauses else ""
+
+    total_shops = int(
+        db.execute(f"SELECT COUNT(*) FROM businesses b {b_where}", b_params).fetchone()[0]
+    )
     total_products = int(
         db.execute(
-            "SELECT COUNT(*) FROM products"
-            + (" WHERE business_id = ?" if business_id is not None else ""),
-            (int(business_id),) if business_id is not None else (),
+            f"""
+            SELECT COUNT(*) FROM products p
+            JOIN businesses b ON b.business_id = p.business_id
+            {b_where}
+            """,
+            b_params,
         ).fetchone()[0]
     )
+    offer_clauses = list(b_clauses) + ["o.valid_from <= ?", "o.valid_to >= ?"]
+    offer_params = list(b_params) + [today_str := today_iso, today_str]
     active_offers = int(
         db.execute(
-            "SELECT COUNT(*) FROM offers WHERE valid_from <= ? AND valid_to >= ?"
-            + (" AND business_id = ?" if business_id is not None else ""),
-            (today_iso, today_iso, int(business_id))
-            if business_id is not None
-            else (today_iso, today_iso),
+            f"""
+            SELECT COUNT(*) FROM offers o
+            JOIN businesses b ON b.business_id = o.business_id
+            WHERE {' AND '.join(offer_clauses)}
+            """,
+            offer_params,
         ).fetchone()[0]
     )
 
-    clauses: list[str] = []
-    params: list[Any] = []
-    if date_from is not None:
-        clauses.append("DATE(e.occurred_at) >= ?")
-        params.append(date_from.isoformat() if isinstance(date_from, date) else str(date_from))
-    if date_to is not None:
-        clauses.append("DATE(e.occurred_at) <= ?")
-        params.append(date_to.isoformat() if isinstance(date_to, date) else str(date_to))
-    if business_id is not None:
-        clauses.append("e.business_id = ?")
-        params.append(int(business_id))
+    start_ts, end_ts = _date_bounds(date_from, date_to)
+    ev_clauses = list(b_clauses)
+    ev_params = list(b_params)
+    if start_ts is not None:
+        ev_clauses.append("e.occurred_at >= ?")
+        ev_params.append(start_ts)
+    if end_ts is not None:
+        ev_clauses.append("e.occurred_at <= ?")
+        ev_params.append(end_ts)
+    ev_where = f"WHERE {' AND '.join(ev_clauses)}" if ev_clauses else ""
 
-    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     rows = db.execute(
         f"""
         SELECT
@@ -83,29 +147,38 @@ def get_analytics_summary(
             b.neighbourhood AS neighbourhood
         FROM analytics_events e
         JOIN businesses b ON b.business_id = e.business_id
-        {where_sql}
+        {ev_where}
         ORDER BY e.occurred_at ASC
         """,
-        params,
+        ev_params,
     ).fetchall()
 
-    enq_clauses: list[str] = []
-    enq_params: list[Any] = []
-    if date_from is not None:
-        enq_clauses.append("DATE(created_at) >= ?")
-        enq_params.append(date_from.isoformat() if isinstance(date_from, date) else str(date_from))
-    if date_to is not None:
-        enq_clauses.append("DATE(created_at) <= ?")
-        enq_params.append(date_to.isoformat() if isinstance(date_to, date) else str(date_to))
-    if business_id is not None:
-        enq_clauses.append("business_id = ?")
-        enq_params.append(int(business_id))
+    enq_clauses = list(b_clauses)
+    enq_params = list(b_params)
+    if start_ts is not None:
+        enq_clauses.append("eq.created_at >= ?")
+        enq_params.append(start_ts)
+    if end_ts is not None:
+        enq_clauses.append("eq.created_at <= ?")
+        enq_params.append(end_ts)
     enq_where = f"WHERE {' AND '.join(enq_clauses)}" if enq_clauses else ""
     total_enquiries = int(
-        db.execute(f"SELECT COUNT(*) FROM enquiries {enq_where}", enq_params).fetchone()[0]
+        db.execute(
+            f"""
+            SELECT COUNT(*) FROM enquiries eq
+            JOIN businesses b ON b.business_id = eq.business_id
+            {enq_where}
+            """,
+            enq_params,
+        ).fetchone()[0]
     )
 
-    if not rows:
+    # For real scope / owner scope, exclude any sample/seed metadata events strictly
+    row_dicts = [dict(r) for r in rows]
+    if scope == "real" or owner_id is not None:
+        row_dicts = [r for r in row_dicts if not _is_sample_event(r.get("metadata"))]
+
+    if not row_dicts:
         empty_df = pd.DataFrame()
         return {
             "total_shops": total_shops,
@@ -126,7 +199,7 @@ def get_analytics_summary(
             "raw_events": empty_df,
         }
 
-    df = pd.DataFrame([dict(r) for r in rows])
+    df = pd.DataFrame(row_dicts)
     df["event_date"] = pd.to_datetime(df["occurred_at"]).dt.date.astype(str)
     df["origin"] = df["metadata"].apply(_extract_source)
 
@@ -134,20 +207,18 @@ def get_analytics_summary(
     product_views = int((df["event_type"] == "product_view").sum())
     offer_interactions = int((df["event_type"] == "offer_interaction").sum())
     live_events = int((df["origin"] == "Live Session").sum())
-    seed_events = int((df["origin"] == "Demo Baseline").sum())
+    seed_events = int((df["origin"] != "Live Session").sum())
 
     events_over_time = (
         df.groupby(["event_date", "event_type"], as_index=False)
         .size()
         .rename(columns={"size": "count"})
     )
-
     events_by_source = (
         df.groupby(["event_date", "origin"], as_index=False)
         .size()
         .rename(columns={"size": "count"})
     )
-
     category_interest = (
         df.groupby(["category", "event_type"], as_index=False)
         .size()
@@ -202,47 +273,62 @@ def get_popular_products(
     date_from: date | str | None = None,
     date_to: date | str | None = None,
     business_id: int | None = None,
-    conn: sqlite3.Connection | None = None,
+    owner_id: int | None = None,
+    scope: str = "real",
+    conn: DBConnection | sqlite3.Connection | None = None,
 ) -> pd.DataFrame:
     """Return top products ranked by product views and enquiry interactions."""
     db = _resolve_conn(conn)
-    clauses = ["e.product_id IS NOT NULL"]
-    params: list[Any] = []
+    if owner_id is not None and business_id is not None:
+        require_business_owner(business_id, owner_id, conn=db)
 
-    if date_from is not None:
-        clauses.append("DATE(e.occurred_at) >= ?")
-        params.append(date_from.isoformat() if isinstance(date_from, date) else str(date_from))
-    if date_to is not None:
-        clauses.append("DATE(e.occurred_at) <= ?")
-        params.append(date_to.isoformat() if isinstance(date_to, date) else str(date_to))
-    if business_id is not None:
-        clauses.append("e.business_id = ?")
-        params.append(int(business_id))
+    clauses, params = _business_scope_sql(scope=scope, business_id=business_id, owner_id=owner_id)
+    clauses.append("e.product_id IS NOT NULL")
+
+    start_ts, end_ts = _date_bounds(date_from, date_to)
+    if start_ts is not None:
+        clauses.append("e.occurred_at >= ?")
+        params.append(start_ts)
+    if end_ts is not None:
+        clauses.append("e.occurred_at <= ?")
+        params.append(end_ts)
 
     where_sql = f"WHERE {' AND '.join(clauses)}"
     rows = db.execute(
         f"""
         SELECT
+            e.event_type,
+            e.metadata,
             p.product_id,
             p.name AS product_name,
             p.price,
             b.name AS business_name,
-            b.category,
-            SUM(CASE WHEN e.event_type = 'product_view' THEN 1 ELSE 0 END) AS views,
-            SUM(CASE WHEN e.event_type = 'offer_interaction' THEN 1 ELSE 0 END) AS offer_clicks,
-            SUM(CASE WHEN e.event_type = 'enquiry_submitted' THEN 1 ELSE 0 END) AS enquiries,
-            COUNT(*) AS total_interactions
+            b.category
         FROM analytics_events e
         JOIN products p ON p.product_id = e.product_id
         JOIN businesses b ON b.business_id = e.business_id
         {where_sql}
-        GROUP BY p.product_id, p.name, p.price, b.name, b.category
-        ORDER BY total_interactions DESC, views DESC
-        LIMIT ?
         """,
-        params + [int(limit)],
+        params,
     ).fetchall()
 
-    if not rows:
+    row_dicts = [dict(r) for r in rows]
+    if scope == "real" or owner_id is not None:
+        row_dicts = [r for r in row_dicts if not _is_sample_event(r.get("metadata"))]
+
+    if not row_dicts:
         return pd.DataFrame()
-    return pd.DataFrame([dict(r) for r in rows])
+
+    raw = pd.DataFrame(row_dicts)
+    grouped = (
+        raw.groupby(["product_id", "product_name", "price", "business_name", "category"], as_index=False)
+        .agg(
+            views=("event_type", lambda s: int((s == "product_view").sum())),
+            offer_clicks=("event_type", lambda s: int((s == "offer_interaction").sum())),
+            enquiries=("event_type", lambda s: int((s == "enquiry_submitted").sum())),
+            total_interactions=("event_type", "count"),
+        )
+        .sort_values(by=["total_interactions", "views"], ascending=[False, False])
+        .head(int(limit))
+    )
+    return grouped

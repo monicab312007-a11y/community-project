@@ -1,4 +1,4 @@
-"""Module G — Business Analytics Dashboard (Pandas + Plotly)."""
+"""Module G — Market & Owner Analytics Dashboard (Pandas + Plotly)."""
 
 from __future__ import annotations
 
@@ -13,10 +13,10 @@ APP_DIR = Path(__file__).resolve().parents[1]
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
-from components.nav import render_footer, render_topbar
+from components.nav import get_logged_in_owner, render_footer, render_topbar
 from db.connection import get_db
 from services.analytics import get_analytics_summary, get_popular_products
-from services.businesses import list_businesses
+from services.businesses import list_businesses, list_owner_businesses
 
 st.set_page_config(
     page_title="Analytics Dashboard — LocalBiz Connect",
@@ -27,28 +27,70 @@ st.set_page_config(
 
 conn = get_db()
 render_topbar("Analytics")
+owner = get_logged_in_owner()
 
 st.markdown("## Market & Customer Analytics Dashboard")
 st.caption(
-    "Computed live via Pandas & Plotly directly from SQLite `analytics_events` and `enquiries`. "
-    "Demo baseline events are distinguished from live session actions."
+    "Computed via Pandas & Plotly strictly from recorded database interactions. "
+    "Real community activity is always kept separate from Sample Demo data."
 )
 
-businesses = list_businesses(conn=conn)
-biz_choices = {None: "All Participating Shops"}
-for b in businesses:
-    biz_choices[b["business_id"]] = f"{b['name']} ({b['neighbourhood']})"
+# Scope selector: if an owner is logged in, default to their private business analytics!
+if owner:
+    view_options = [
+        "My Registered Business (Private)",
+        "Live Community Marketplace",
+        "Sample Demo Showcase (Preview)",
+    ]
+else:
+    view_options = [
+        "Live Community Marketplace",
+        "Sample Demo Showcase (Preview)",
+    ]
 
-f1, f2, f3 = st.columns([2, 1, 1])
-with f1:
+selected_view = st.radio("Analytics Scope", options=view_options, horizontal=True)
+
+owner_id_filter: int | None = None
+selected_biz: int | None = None
+scope = "real"
+
+if selected_view == "My Registered Business (Private)" and owner:
+    owner_id_filter = int(owner["user_id"])
+    owned = list_owner_businesses(owner_id_filter, conn=conn)
+    if not owned:
+        st.info("No business registered under your account yet.")
+        render_footer()
+        st.stop()
+    selected_biz = int(owned[0]["business_id"])
+    scope = "real"
+    st.info(f"Showing private analytics exclusively for **{owned[0]['name']}**.")
+elif selected_view == "Sample Demo Showcase (Preview)":
+    scope = "sample"
+    sample_shops = list_businesses(seed_only=True, conn=conn)
+    biz_choices = {None: "All Sample Demo Shops"}
+    for b in sample_shops:
+        biz_choices[b["business_id"]] = f"{b['name']} ({b['neighbourhood']})"
     selected_biz = st.selectbox(
-        "Filter by Business",
+        "Filter Sample Shop",
         options=list(biz_choices.keys()),
         format_func=lambda k: biz_choices[k],
     )
-with f2:
+else:
+    scope = "real"
+    real_shops = list_businesses(include_seed=False, conn=conn)
+    biz_choices = {None: "All Verified Local Shops"}
+    for b in real_shops:
+        biz_choices[b["business_id"]] = f"{b['name']} ({b['neighbourhood']})"
+    selected_biz = st.selectbox(
+        "Filter Verified Local Shop",
+        options=list(biz_choices.keys()),
+        format_func=lambda k: biz_choices[k],
+    )
+
+d1, d2 = st.columns(2)
+with d1:
     date_from = st.date_input("From Date", value=date.today() - timedelta(days=30))
-with f3:
+with d2:
     date_to = st.date_input("To Date", value=date.today())
 
 if date_to < date_from:
@@ -60,6 +102,8 @@ summary = get_analytics_summary(
     date_from=date_from,
     date_to=date_to,
     business_id=selected_biz,
+    owner_id=owner_id_filter,
+    scope=scope,
     conn=conn,
 )
 popular_df = get_popular_products(
@@ -67,17 +111,19 @@ popular_df = get_popular_products(
     date_from=date_from,
     date_to=date_to,
     business_id=selected_biz,
+    owner_id=owner_id_filter,
+    scope=scope,
     conn=conn,
 )
 
 # Summary KPIs
 k1, k2, k3, k4, k5 = st.columns(5)
 kpis = [
-    (k1, "Participating Shops", summary["total_shops"], "Registered storefronts"),
-    (k2, "Products Listed", summary["total_products"], "In selected scope"),
+    (k1, "Shops in Scope", summary["total_shops"], "Registered storefronts"),
+    (k2, "Products Listed", summary["total_products"], "Active items"),
     (k3, "Total Views", summary["total_views"], f"{summary['shop_views']} shop • {summary['product_views']} product"),
     (k4, "Offer Interactions", summary["offer_interactions"], f"{summary['active_offers']} active offers"),
-    (k5, "Enquiries Saved", summary["total_enquiries"], f"{summary['live_events']} live events total"),
+    (k5, "Enquiries Saved", summary["total_enquiries"], f"{summary['total_events']} tracked events"),
 ]
 for col, lbl, val, sub in kpis:
     with col:
@@ -95,7 +141,14 @@ for col, lbl, val, sub in kpis:
 st.markdown("<div style='height:18px'></div>", unsafe_allow_html=True)
 
 if summary["total_events"] == 0:
-    st.info("No activity yet for this shop or date range. Browse a Shop Profile or adjust the date filter.")
+    if scope == "real":
+        st.info(
+            "No real customer interactions recorded in this scope yet. Once approved businesses are visited "
+            "or enquired about, live charts and breakdowns appear here automatically. You can also inspect "
+            "'Sample Demo Showcase (Preview)' above to see how charts look with historical activity."
+        )
+    else:
+        st.info("No activity recorded in this date range.")
 else:
     c_left, c_right = st.columns(2)
 
@@ -126,7 +179,7 @@ else:
         st.plotly_chart(fig_trend, use_container_width=True)
 
     with c_right:
-        st.markdown("#### Demo Baseline vs. Live Session Activity")
+        st.markdown("#### Activity Source Breakdown")
         src_df = summary["events_by_source"]
         fig_src = px.bar(
             src_df,
@@ -135,7 +188,8 @@ else:
             color="origin",
             barmode="stack",
             color_discrete_map={
-                "Demo Baseline": "#94A3B8",
+                "Sample Baseline": "#94A3B8",
+                "Sample Preview": "#CBD5E1",
                 "Live Session": "#2F6F4E",
             },
             labels={"event_date": "Date", "count": "Recorded Events", "origin": "Activity Origin"},
@@ -204,7 +258,7 @@ else:
         )
         st.plotly_chart(fig_cat, use_container_width=True)
 
-    st.markdown("#### Shop-Wise Engagement Breakdown (SQLite Verified)")
+    st.markdown("#### Shop-Wise Engagement Breakdown")
     breakdown = summary["business_breakdown"]
     st.dataframe(
         breakdown[
@@ -222,15 +276,5 @@ else:
         use_container_width=True,
         hide_index=True,
     )
-
-    with st.expander("Inspect Raw Recorded Events & Database Totals"):
-        st.write(
-            f"Recorded rows in `analytics_events` for current filter: **{summary['total_events']}** "
-            f"(Demo Baseline: **{summary['seed_events']}**, Live Session: **{summary['live_events']}**)."
-        )
-        raw_df = summary["raw_events"][
-            ["event_id", "occurred_at", "event_type", "business_name", "origin"]
-        ].sort_values("event_id", ascending=False)
-        st.dataframe(raw_df.head(50), use_container_width=True, hide_index=True)
 
 render_footer()

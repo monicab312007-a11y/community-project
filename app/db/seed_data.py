@@ -206,7 +206,7 @@ def _seed_products_map() -> dict[str, list[dict]]:
     }
 
 
-def seed_demo_data(conn: sqlite3.Connection, force: bool = False) -> bool:
+def seed_demo_data(conn, force: bool = False) -> bool:
     """Populate initial demo businesses, products, offers, enquiries, and baseline events.
 
     Returns True if seed rows were inserted, False if seed data already existed.
@@ -233,9 +233,10 @@ def seed_demo_data(conn: sqlite3.Connection, force: bool = False) -> bool:
         cur = conn.execute(
             """
             INSERT INTO businesses (
-                name, category, neighbourhood, address,
-                contact_phone, contact_email, description, cover_image_url, is_seed_data
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+                owner_id, name, category, neighbourhood, address,
+                contact_phone, contact_email, description, cover_image_url,
+                status, rejection_reason, is_seed_data
+            ) VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, 'approved', '', 1)
             """,
             (
                 biz["name"],

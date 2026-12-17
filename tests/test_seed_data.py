@@ -1,7 +1,8 @@
-"""Tests for database schema creation and idempotent seed data loading."""
+"""Tests for schema creation, SQLite v1->v2 migration, and idempotent seed data."""
 
 from __future__ import annotations
 
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -39,5 +40,41 @@ def test_seed_data_loads_and_is_idempotent(tmp_path: Path) -> None:
         assert conn.execute("SELECT COUNT(*) FROM businesses").fetchone()[0] == biz_count
         assert conn.execute("SELECT COUNT(*) FROM products").fetchone()[0] == prod_count
         assert conn.execute("SELECT COUNT(*) FROM analytics_events").fetchone()[0] == event_count
+    finally:
+        conn.close()
+
+
+def test_v1_sqlite_migration_preserves_existing_data(tmp_path: Path) -> None:
+    db_file = tmp_path / "legacy_v1.db"
+    raw = sqlite3.connect(str(db_file))
+    raw.executescript(
+        """
+        CREATE TABLE businesses (
+            business_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            category TEXT NOT NULL,
+            neighbourhood TEXT NOT NULL,
+            address TEXT DEFAULT '',
+            contact_phone TEXT DEFAULT '',
+            contact_email TEXT DEFAULT '',
+            description TEXT DEFAULT '',
+            cover_image_url TEXT DEFAULT '',
+            is_seed_data BOOLEAN NOT NULL DEFAULT 0,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        INSERT INTO businesses (name, category, neighbourhood, is_seed_data)
+        VALUES ('Legacy Seed Shop', 'Grocery', 'Yelahanka', 1);
+        """
+    )
+    raw.commit()
+    raw.close()
+
+    conn = create_connection(db_file)
+    try:
+        init_schema(conn)
+        row = conn.execute("SELECT * FROM businesses WHERE name = 'Legacy Seed Shop'").fetchone()
+        assert row is not None
+        assert row["status"] == "approved"
+        assert row["owner_id"] is None
     finally:
         conn.close()

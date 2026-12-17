@@ -1,4 +1,4 @@
-"""Module H — Smart Promotional Recommendations (Explainable Rule Engine)."""
+"""Module H — Smart Promotional Recommendations (Owner-Scoped + Sample Preview)."""
 
 from __future__ import annotations
 
@@ -12,9 +12,9 @@ APP_DIR = Path(__file__).resolve().parents[1]
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
-from components.nav import render_footer, render_topbar
+from components.nav import get_logged_in_owner, render_footer, render_topbar
 from db.connection import get_db
-from services.businesses import list_businesses
+from services.businesses import list_businesses, list_owner_businesses
 from services.recommendations import get_recommendations_report
 
 st.set_page_config(
@@ -26,6 +26,7 @@ st.set_page_config(
 
 conn = get_db()
 render_topbar("Smart Picks")
+owner = get_logged_in_owner()
 
 st.markdown("## Smart Promotional Recommendations")
 st.caption(
@@ -33,33 +34,61 @@ st.caption(
     "no black-box AI or external API key required."
 )
 
-businesses = list_businesses(conn=conn)
-if not businesses:
-    st.warning("No businesses found. Visit Home to load demo shops.")
-    render_footer()
-    st.stop()
+if owner:
+    scope_opts = ["My Registered Business (Private)", "Sample Demo Showcase (Preview)"]
+else:
+    scope_opts = ["Verified Local Businesses", "Sample Demo Showcase (Preview)"]
 
-biz_map = {b["business_id"]: f"{b['name']} ({b['category']} • {b['neighbourhood']})" for b in businesses}
-biz_ids = list(biz_map.keys())
-default_id = st.session_state.get("selected_business_id", biz_ids[0])
-if default_id not in biz_map:
-    default_id = biz_ids[0]
+mode = st.radio("Recommendation Scope", options=scope_opts, horizontal=True)
 
-c1, c2 = st.columns([3, 1])
-with c1:
+chosen_id: int | None = None
+owner_id_arg: int | None = None
+
+if mode == "My Registered Business (Private)" and owner:
+    owner_id_arg = int(owner["user_id"])
+    owned = list_owner_businesses(owner_id_arg, conn=conn)
+    if not owned:
+        st.info("No business found under your account.")
+        render_footer()
+        st.stop()
+    chosen_id = int(owned[0]["business_id"])
+elif mode == "Verified Local Businesses":
+    real_shops = list_businesses(include_seed=False, conn=conn)
+    if not real_shops:
+        st.info(
+            "No verified local businesses are approved yet. Once a business is approved and receives "
+            "customer visits, its promotional recommendations appear here. Switch to "
+            "'Sample Demo Showcase (Preview)' above to test how recommendations work."
+        )
+        render_footer()
+        st.stop()
+    biz_map = {b["business_id"]: f"{b['name']} ({b['category']} • {b['neighbourhood']})" for b in real_shops}
+    biz_ids = list(biz_map.keys())
+    default_id = st.session_state.get("selected_business_id", biz_ids[0])
+    if default_id not in biz_map:
+        default_id = biz_ids[0]
     chosen_id = st.selectbox(
-        "Select Business for Promotional Analysis",
+        "Select Verified Business",
         options=biz_ids,
         index=biz_ids.index(default_id),
         format_func=lambda bid: biz_map[bid],
     )
-with c2:
-    st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
-    if st.button("Apply in Demo Workspace →", type="primary", use_container_width=True):
-        st.session_state["workspace_business_id"] = chosen_id
-        st.switch_page("pages/3_Demo_Workspace.py")
+else:
+    sample_shops = list_businesses(seed_only=True, conn=conn)
+    if not sample_shops:
+        st.info("No sample showcase shops available.")
+        render_footer()
+        st.stop()
+    biz_map = {b["business_id"]: f"{b['name']} ({b['category']} • {b['neighbourhood']})" for b in sample_shops}
+    biz_ids = list(biz_map.keys())
+    chosen_id = st.selectbox(
+        "Select Sample Shop (Preview)",
+        options=biz_ids,
+        format_func=lambda bid: biz_map[bid],
+    )
 
-report = get_recommendations_report(chosen_id, conn=conn)
+assert chosen_id is not None
+report = get_recommendations_report(chosen_id, owner_id=owner_id_arg, conn=conn)
 
 st.markdown(
     f"**Analysed Activity:** {report['total_events']} recorded interaction(s) for "
@@ -68,13 +97,10 @@ st.markdown(
 
 if report["status"] == "insufficient_data":
     st.info(
-        f"Not enough activity yet to suggest anything reliable ({report['total_events']} of "
-        f"{report['min_required']} minimum recorded interactions). Open the Shop Profile and browse "
-        "products or submit an enquiry to unlock tailored recommendations."
+        f"Not enough real customer activity yet to suggest reliable promotions ({report['total_events']} of "
+        f"{report['min_required']} minimum recorded interactions). As customers browse the Shop Profile "
+        "or submit enquiries, tailored suggestions will appear here automatically."
     )
-    if st.button("Open Shop Profile to Generate Activity"):
-        st.session_state["selected_business_id"] = chosen_id
-        st.switch_page("pages/2_Shop_Profile.py")
 else:
     recs = report["recommendations"]
     for idx, rec in enumerate(recs):

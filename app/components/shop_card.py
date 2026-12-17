@@ -9,7 +9,7 @@ import streamlit as st
 
 
 def render_shop_card(biz: dict[str, Any]) -> None:
-    """Render a styled shop discovery card."""
+    """Render a styled shop discovery card, clearly distinguishing real vs. sample shops."""
     name = html.escape(str(biz["name"]))
     category = html.escape(str(biz["category"]))
     neighbourhood = html.escape(str(biz["neighbourhood"]))
@@ -20,11 +20,12 @@ def render_shop_card(biz: dict[str, Any]) -> None:
     product_count = int(biz.get("product_count", 0))
     active_offers = int(biz.get("active_offer_count", 0))
     total_views = int(biz.get("total_views", 0))
-    is_seed = bool(biz.get("is_seed_data", 0))
-    seed_badge = (
-        '<span class="lb-badge lb-badge-neutral">Demo Shop</span>'
+    is_seed = bool(int(biz.get("is_seed_data", 0)))
+
+    origin_badge = (
+        '<span class="lb-badge lb-badge-neutral">Sample Demo</span>'
         if is_seed
-        else '<span class="lb-badge lb-badge-green">Live Added</span>'
+        else '<span class="lb-badge lb-badge-green">Verified Local Shop</span>'
     )
     offer_badge = (
         f'<span class="lb-badge lb-badge-amber">{active_offers} Active Offer(s)</span>'
@@ -38,7 +39,7 @@ def render_shop_card(biz: dict[str, Any]) -> None:
           <div style="margin-bottom:8px;">
             <span class="lb-badge lb-badge-green">{category}</span>
             <span class="lb-badge lb-badge-neutral">{neighbourhood}</span>
-            {seed_badge}
+            {origin_badge}
           </div>
           <h4 style="margin:0 0 6px 0;font-size:1.08rem;">{name}</h4>
           <p style="font-size:0.88rem;color:#4B5563;margin:0 0 12px 0;line-height:1.45;">{desc}</p>

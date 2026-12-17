@@ -2,46 +2,69 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import date, timedelta
 from typing import Any
 
 import pandas as pd
 
-from db.connection import get_db
+from db.connection import DBConnection, get_db
+from services.businesses import require_business_owner
 
 MIN_EVENTS_FOR_RECOMMENDATIONS = 3
 
 
-def _resolve_conn(conn: sqlite3.Connection | None) -> sqlite3.Connection:
+def _resolve_conn(conn: DBConnection | sqlite3.Connection | None) -> Any:
     return conn if conn is not None else get_db()
 
 
+def _is_sample_event(metadata_str: str | None) -> bool:
+    if not metadata_str:
+        return False
+    try:
+        parsed = json.loads(metadata_str)
+        return str(parsed.get("source", "live")) in ("demo_seed", "sample_preview")
+    except (ValueError, TypeError):
+        return False
+
+
 def get_recommendations_report(
-    business_id: int, conn: sqlite3.Connection | None = None
+    business_id: int,
+    owner_id: int | None = None,
+    conn: DBConnection | sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
     """Generate rule-based, explainable promotional suggestions for one business."""
     db = _resolve_conn(conn)
-    biz = db.execute(
-        "SELECT * FROM businesses WHERE business_id = ?", (int(business_id),)
-    ).fetchone()
-    if biz is None:
-        raise ValueError(f"Business {business_id} does not exist.")
+    if owner_id is not None:
+        biz = require_business_owner(business_id, owner_id, conn=db)
+    else:
+        row = db.execute(
+            "SELECT * FROM businesses WHERE business_id = ?", (int(business_id),)
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"Business {business_id} does not exist.")
+        biz = dict(row)
 
     event_rows = db.execute(
         """
-        SELECT event_id, event_type, product_id, offer_id, occurred_at
+        SELECT event_id, event_type, product_id, offer_id, metadata, occurred_at
         FROM analytics_events
         WHERE business_id = ?
         """,
         (int(business_id),),
     ).fetchall()
 
-    total_events = len(event_rows)
+    event_dicts = [dict(r) for r in event_rows]
+    # For real businesses, exclude any sample/seed metadata events strictly
+    if int(biz.get("is_seed_data", 0)) == 0:
+        event_dicts = [e for e in event_dicts if not _is_sample_event(e.get("metadata"))]
+
+    total_events = len(event_dicts)
     if total_events < MIN_EVENTS_FOR_RECOMMENDATIONS:
         return {
             "status": "insufficient_data",
-            "business": dict(biz),
+            "business": biz,
             "total_events": total_events,
             "min_required": MIN_EVENTS_FOR_RECOMMENDATIONS,
             "recommendations": [],
@@ -59,7 +82,7 @@ def get_recommendations_report(
         (int(business_id),),
     ).fetchall()
 
-    events_df = pd.DataFrame([dict(r) for r in event_rows])
+    events_df = pd.DataFrame(event_dicts)
     today = date.today()
     today_iso = today.isoformat()
 
@@ -86,7 +109,7 @@ def get_recommendations_report(
 
         avg_views = float(prod_df["views"].mean()) if len(prod_df) > 0 else 0.0
 
-        # Rule 1: Star product (views >= 1.5x shop average and >= 5 views)
+        # Rule 1: Star product
         stars = prod_df[
             (prod_df["views"] >= max(5.0, avg_views * 1.5))
         ].sort_values("views", ascending=False)
@@ -140,7 +163,7 @@ def get_recommendations_report(
                 }
             )
 
-        # Rule 3: Low-visibility / hidden gem products (< 50% of shop average)
+        # Rule 3: Low-visibility / hidden gem products
         if avg_views >= 2.0:
             low_vis = prod_df[
                 prod_df["views"] <= max(2.0, avg_views * 0.45)
@@ -167,10 +190,16 @@ def get_recommendations_report(
                     }
                 )
 
-    # Offer-based rules
-    active_offers = [
-        dict(r) for r in offers_rows if r["valid_from"] <= today_iso <= r["valid_to"]
-    ]
+    active_offers = []
+    for r in offers_rows:
+        item = dict(r)
+        vf = str(item["valid_from"])[:10]
+        vt = str(item["valid_to"])[:10]
+        item["valid_from"] = vf
+        item["valid_to"] = vt
+        if vf <= today_iso <= vt:
+            active_offers.append(item)
+
     if not active_offers and products_rows:
         recommendations.append(
             {
@@ -178,7 +207,7 @@ def get_recommendations_report(
                 "category": "Promotion Starter",
                 "priority": "High",
                 "action": (
-                    "Create a 10%-15% weekend or student offer in Demo Workspace so your shop "
+                    "Create a 10%-15% weekend or student offer in your Owner Dashboard so your shop "
                     "appears in the Landing Page Featured Offers strip."
                 ),
                 "rule_name": "No Active Offers Rule (active_offers == 0)",
@@ -196,7 +225,6 @@ def get_recommendations_report(
             .size()
             .to_dict()
         )
-        # Rule 4: Best performing active offer
         ranked_offers = sorted(
             active_offers,
             key=lambda o: offer_clicks.get(o["offer_id"], 0),
@@ -222,7 +250,6 @@ def get_recommendations_report(
                 }
             )
 
-        # Rule 5: Expiring within 5 days
         soon_cutoff = (today + timedelta(days=5)).isoformat()
         for off in active_offers:
             if off["valid_to"] <= soon_cutoff:
@@ -232,7 +259,7 @@ def get_recommendations_report(
                         "category": "Urgency & Retention",
                         "priority": "Medium",
                         "action": (
-                            f"This offer ends on {off['valid_to']}. Extend the end date in Demo Workspace "
+                            f"This offer ends on {off['valid_to']}. Extend the end date in your Owner Dashboard "
                             "if stock allows, or highlight 'Ending Soon' to customers."
                         ),
                         "rule_name": "Expiring Soon Rule (valid_to within 5 days)",
@@ -269,7 +296,7 @@ def get_recommendations_report(
 
     return {
         "status": "ready",
-        "business": dict(biz),
+        "business": biz,
         "total_events": total_events,
         "min_required": MIN_EVENTS_FOR_RECOMMENDATIONS,
         "recommendations": recommendations,
@@ -277,7 +304,9 @@ def get_recommendations_report(
 
 
 def get_recommendations(
-    business_id: int, conn: sqlite3.Connection | None = None
+    business_id: int,
+    owner_id: int | None = None,
+    conn: DBConnection | sqlite3.Connection | None = None,
 ) -> list[dict[str, Any]]:
-    """Return list of promotional recommendations for a business (Section 11 contract)."""
-    return get_recommendations_report(business_id, conn=conn)["recommendations"]
+    """Return list of promotional recommendations for a business."""
+    return get_recommendations_report(business_id, owner_id=owner_id, conn=conn)["recommendations"]
