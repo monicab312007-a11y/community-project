@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+.venv/
+env/
+
+# Environment & Secrets
+.env
+.env.local
+.streamlit/secrets.toml
+
+# Database (auto-created & seeded on boot)
+data/*.db*
+data/*.sqlite*
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.pytest_cache/

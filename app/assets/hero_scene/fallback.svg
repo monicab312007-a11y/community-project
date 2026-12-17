@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 360" width="920" height="360" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="920" y2="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EDF5F0"/>
+      <stop offset="55%" stop-color="#FAFAF7"/>
+      <stop offset="100%" stop-color="#FDF4E3"/>
+    </linearGradient>
+    <linearGradient id="roadGrad" x1="120" y1="260" x2="800" y2="260" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D7E5DC"/>
+      <stop offset="50%" stop-color="#E6EFE9"/>
+      <stop offset="100%" stop-color="#F6E6C8"/>
+    </linearGradient>
+  </defs>
+  <rect width="920" height="360" rx="22" fill="url(#bgGrad)"/>
+  <circle cx="790" cy="70" r="38" fill="#E8A33D" fill-opacity="0.22"/>
+  <circle cx="140" cy="90" r="52" fill="#5FA37C" fill-opacity="0.14"/>
+  <!-- Plaza ground -->
+  <ellipse cx="460" cy="272" rx="355" ry="52" fill="url(#roadGrad)"/>
+  <!-- Connection arcs -->
+  <path d="M180 185 Q320 95 460 175" stroke="#2F6F4E" stroke-width="2.5" stroke-dasharray="6 6" opacity="0.55"/>
+  <path d="M320 165 Q390 115 460 175" stroke="#5FA37C" stroke-width="2.5" stroke-dasharray="6 6" opacity="0.65"/>
+  <path d="M610 165 Q535 115 460 175" stroke="#E8A33D" stroke-width="2.5" stroke-dasharray="6 6" opacity="0.75"/>
+  <path d="M745 185 Q605 95 460 175" stroke="#2F6F4E" stroke-width="2.5" stroke-dasharray="6 6" opacity="0.55"/>
+  <!-- Left Shop 1: Grocery -->
+  <rect x="130" y="168" width="96" height="82" rx="10" fill="#FFFFFF" stroke="#2F6F4E" stroke-width="2"/>
+  <path d="M124 168 L178 136 L232 168 Z" fill="#2F6F4E"/>
+  <rect x="150" y="192" width="24" height="30" rx="4" fill="#5FA37C" fill-opacity="0.35"/>
+  <rect x="184" y="192" width="24" height="22" rx="4" fill="#E8A33D" fill-opacity="0.45"/>
+  <text x="178" y="268" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" font-weight="600" fill="#1A1D1F">Grocery</text>
+  <!-- Left Shop 2: Bakery -->
+  <rect x="270" y="148" width="98" height="92" rx="10" fill="#FFFFFF" stroke="#E8A33D" stroke-width="2"/>
+  <path d="M264 148 L319 116 L374 148 Z" fill="#E8A33D"/>
+  <rect x="290" y="176" width="58" height="26" rx="5" fill="#FDF4E3"/>
+  <text x="319" y="260" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" font-weight="600" fill="#1A1D1F">Bakery</text>
+  <!-- Center LocalBiz Hub -->
+  <circle cx="460" cy="182" r="46" fill="#2F6F4E"/>
+  <circle cx="460" cy="182" r="56" stroke="#5FA37C" stroke-width="2" stroke-dasharray="4 4"/>
+  <text x="460" y="178" text-anchor="middle" font-family="Sora, sans-serif" font-size="13" font-weight="700" fill="#FFFFFF">LocalBiz</text>
+  <text x="460" y="196" text-anchor="middle" font-family="Inter, sans-serif" font-size="11" font-weight="600" fill="#E8A33D">Connect</text>
+  <!-- Right Shop 3: Electronics -->
+  <rect x="556" y="148" width="98" height="92" rx="10" fill="#FFFFFF" stroke="#5FA37C" stroke-width="2"/>
+  <path d="M550 148 L605 116 L660 148 Z" fill="#5FA37C"/>
+  <rect x="576" y="176" width="58" height="26" rx="5" fill="#EDF5F0"/>
+  <text x="605" y="260" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" font-weight="600" fill="#1A1D1F">Tech &amp; Books</text>
+  <!-- Right Shop 4: Apparel & Craft -->
+  <rect x="694" y="168" width="96" height="82" rx="10" fill="#FFFFFF" stroke="#2F6F4E" stroke-width="2"/>
+  <path d="M688 168 L742 136 L796 168 Z" fill="#2F6F4E"/>
+  <rect x="716" y="192" width="52" height="26" rx="4" fill="#E8A33D" fill-opacity="0.35"/>
+  <text x="742" y="268" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" font-weight="600" fill="#1A1D1F">Craft &amp; Wear</text>
+  <!-- Floating Offer Pill -->
+  <rect x="378" y="42" width="164" height="32" rx="16" fill="#FFFFFF" stroke="#E8A33D" stroke-width="1.5"/>
+  <text x="460" y="62" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" font-weight="600" fill="#8F5B09">Neighbourhood Discovery</text>
+</svg>
